@@ -1,30 +1,30 @@
 {
   "headline": "Rocket Pro",
-  "background": "https://patrickconrado191919-ui.github.io/msx/banners/bg-rocket.jpg",
+  "background": "https://rockettapp.github.io/pro/banners/bg-rocket.jpg",
   "menu": [
     {
       "label": "Início",
-      "action": "content:https://patrickconrado191919-ui.github.io/msx/data/home.json"
+      "action": "content:https://rockettapp.github.io/pro/data/home.json"
     },
     {
       "label": "TV ao Vivo",
-      "action": "content:https://patrickconrado191919-ui.github.io/msx/data/live.json"
+      "action": "content:https://rockettapp.github.io/pro/data/live.json"
     },
     {
       "label": "Filmes",
-      "action": "content:https://patrickconrado191919-ui.github.io/msx/data/movies.json"
+      "action": "content:https://rockettapp.github.io/pro/data/movies.json"
     },
     {
       "label": "Séries",
-      "action": "content:https://patrickconrado191919-ui.github.io/msx/data/series.json"
+      "action": "content:https://rockettapp.github.io/pro/data/series.json"
     },
     {
       "label": "Futebol",
-      "action": "content:https://patrickconrado191919-ui.github.io/msx/data/football.json"
+      "action": "content:https://rockettapp.github.io/pro/data/football.json"
     },
     {
       "label": "Conta",
-      "action": "content:https://patrickconrado191919-ui.github.io/msx/data/account.json"
+      "action": "content:https://rockettapp.github.io/pro/data/account.json"
     }
   ]
 }
