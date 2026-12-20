@@ -638,8 +638,48 @@ function buildDemoCatalog() {
 }
 
 // =====================================================================
-// XTREAM CODES API CLIENT (Pure fetch)
+// XTREAM CODES API CLIENT (Pure fetch + HTTPS DNS proxy when on HTTPS)
 // =====================================================================
+const DNS_HTTPS_PROXY_BASE = "https://rocket-dns-proxy.patrickconrado191919.workers.dev/?url=";
+
+function isContinuousStreamUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s) return false;
+  return /\.(m3u8|mp4|ts|m4s|mkv|avi|flv|webm|mov)(\?|$)/i.test(s) || /\/(live|movie|series)\//i.test(s);
+}
+
+function isHttpsPageHttpUrl(rawUrl) {
+  return (
+    typeof window !== "undefined" &&
+    window.location.protocol === "https:" &&
+    /^http:\/\//i.test(String(rawUrl || "").trim())
+  );
+}
+
+function shouldUseDnsProxy(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!clean || isContinuousStreamUrl(clean)) return false;
+  return isHttpsPageHttpUrl(clean);
+}
+
+function resolveDnsApiFetchUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!shouldUseDnsProxy(clean)) return { fetchUrl: clean, usedProxy: false };
+  return {
+    fetchUrl: `${DNS_HTTPS_PROXY_BASE}${encodeURIComponent(clean)}`,
+    usedProxy: true,
+  };
+}
+
+function createProxyError(message, { usedProxy = false, proxyBlocked = false, httpStatus = null, cause = null } = {}) {
+  const err = new Error(message);
+  err.usedProxy = usedProxy;
+  err.proxyBlocked = proxyBlocked;
+  if (httpStatus !== null) err.httpStatus = httpStatus;
+  if (cause) err.cause = cause;
+  return err;
+}
+
 async function xtreamGet(creds, action = "", extra = {}) {
   const base = normalizeRocketDnsUrl(creds.dns);
   if (!base) throw new Error("Endereço DNS inválido.");
@@ -652,10 +692,69 @@ async function xtreamGet(creds, action = "", extra = {}) {
       url.searchParams.set(k, String(v));
     }
   }
-  const resp = await fetch(url.toString(), { headers: { Accept: "application/json" } });
+  const rawApiUrl = url.toString();
+  const { fetchUrl, usedProxy } = resolveDnsApiFetchUrl(rawApiUrl);
+
+  let resp;
+  try {
+    resp = await fetch(fetchUrl, { headers: { Accept: "application/json" } });
+  } catch (networkErr) {
+    if (usedProxy) {
+      throw createProxyError(
+        "Não foi possível consultar o DNS HTTP via proxy HTTPS. Verifique sua conexão ou se o provedor/rede está bloqueando o proxy.",
+        { usedProxy: true, proxyBlocked: true, cause: networkErr }
+      );
+    }
+    throw networkErr;
+  }
+
   const text = await resp.text();
-  if (!resp.ok && !text) throw new Error(`HTTP ${resp.status}`);
-  return JSON.parse(text.trim());
+  const trimmed = text.trim();
+
+  if (!resp.ok) {
+    if (usedProxy) {
+      const blockedByProvider = resp.status === 401 || resp.status === 403 || resp.status === 407 || resp.status === 429;
+      throw createProxyError(
+        blockedByProvider
+          ? `O provedor bloqueou a consulta via proxy HTTPS (HTTP ${resp.status}). Use um DNS com HTTPS ou tente outra rede.`
+          : `Falha ao consultar DNS HTTP via proxy HTTPS (HTTP ${resp.status}). O provedor pode estar offline ou bloqueando o proxy.`,
+        { usedProxy: true, proxyBlocked: true, httpStatus: resp.status }
+      );
+    }
+    if (!trimmed) throw new Error(`HTTP ${resp.status}`);
+  }
+
+  if (!trimmed) {
+    throw createProxyError(
+      usedProxy
+        ? "O proxy HTTPS recebeu resposta vazia. O provedor pode estar bloqueando requisições via proxy."
+        : "Resposta vazia do servidor de streaming.",
+      { usedProxy, proxyBlocked: usedProxy }
+    );
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (usedProxy && parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.error && !parsed.user_info) {
+      throw createProxyError(
+        `O proxy HTTPS retornou um bloqueio ou erro do provedor: ${String(parsed.error)}.`,
+        { usedProxy: true, proxyBlocked: true }
+      );
+    }
+    return parsed;
+  } catch (parseErr) {
+    if (parseErr && parseErr.proxyBlocked) throw parseErr;
+    const looksLikeHtmlBlock = /<!doctype|<html|captcha|cloudflare|access denied|forbidden|blocked/i.test(trimmed);
+    if (usedProxy) {
+      throw createProxyError(
+        looksLikeHtmlBlock
+          ? "O provedor bloqueou o acesso via proxy HTTPS (retornou página de bloqueio em vez de JSON). Use um DNS com HTTPS."
+          : "Resposta inválida via proxy HTTPS (não é JSON válido). O provedor pode estar bloqueando o proxy ou o DNS está incorreto.",
+        { usedProxy: true, proxyBlocked: true, cause: parseErr }
+      );
+    }
+    throw parseErr;
+  }
 }
 
 async function validateXtreamCredentials(dns, usuario, senha) {
@@ -676,7 +775,17 @@ async function validateXtreamCredentials(dns, usuario, senha) {
       },
     };
   } catch (err) {
-    const mixed = window.location.protocol === "https:" && /^http:/i.test(normalizeRocketDnsUrl(dns));
+    if (err && err.usedProxy) {
+      return {
+        ok: false,
+        network: true,
+        proxyBlocked: Boolean(err.proxyBlocked),
+        reason:
+          err.message ||
+          "Falha ao consultar DNS HTTP via proxy HTTPS. O provedor pode estar bloqueando o proxy.",
+      };
+    }
+    const mixed = isHttpsPageHttpUrl(normalizeRocketDnsUrl(dns));
     return {
       ok: false,
       network: true,
@@ -687,6 +796,7 @@ async function validateXtreamCredentials(dns, usuario, senha) {
   }
 }
 
+// Mantém a URL original do stream (sem passar vídeo contínuo pelo proxy de DNS)
 function buildStreamPlayUrl(creds, type, idOrUrl, ext = "mp4") {
   const clean = String(idOrUrl || "").trim();
   if (!clean) return "";
@@ -741,14 +851,27 @@ async function loadCatalog(creds) {
   }
 
   try {
+    let firstFetchError = null;
+    let failedCount = 0;
+    const safeCatalogCall = (action) =>
+      xtreamGet(creds, action).catch((err) => {
+        failedCount += 1;
+        if (!firstFetchError) firstFetchError = err;
+        return [];
+      });
+
     const [vodCats, vodStreams, seriesCats, seriesList, liveCats, liveStreams] = await Promise.all([
-      xtreamGet(creds, "get_vod_categories").catch(() => []),
-      xtreamGet(creds, "get_vod_streams").catch(() => []),
-      xtreamGet(creds, "get_series_categories").catch(() => []),
-      xtreamGet(creds, "get_series").catch(() => []),
-      xtreamGet(creds, "get_live_categories").catch(() => []),
-      xtreamGet(creds, "get_live_streams").catch(() => []),
+      safeCatalogCall("get_vod_categories"),
+      safeCatalogCall("get_vod_streams"),
+      safeCatalogCall("get_series_categories"),
+      safeCatalogCall("get_series"),
+      safeCatalogCall("get_live_categories"),
+      safeCatalogCall("get_live_streams"),
     ]);
+
+    if (failedCount === 6 && firstFetchError) {
+      throw firstFetchError;
+    }
 
     const vodMap = Object.fromEntries((Array.isArray(vodCats) ? vodCats : []).map((c) => [String(c.category_id), String(c.category_name)]));
     const serMap = Object.fromEntries((Array.isArray(seriesCats) ? seriesCats : []).map((c) => [String(c.category_id), String(c.category_name)]));
@@ -818,7 +941,10 @@ async function loadCatalog(creds) {
     state.heroItems = heroes.slice(0, 8);
     state.heroIndex = 0;
   } catch (err) {
-    state.catalogError = "Não foi possível carregar o catálogo do servidor.";
+    state.catalogError =
+      err && err.usedProxy && err.message
+        ? err.message
+        : "Não foi possível carregar o catálogo do servidor.";
   } finally {
     state.catalogLoading = false;
     renderCurrentTab();
@@ -2470,6 +2596,7 @@ function renderAccountTab(vp) {
   const expText = info.expDate ? new Date(info.expDate * 1000).toLocaleDateString("pt-BR") : "Acesso liberado";
   const cwCount = getContinueWatchingList().length;
   const accountKey = getCurrentAccountKey(creds);
+  const usingDnsProxy = !creds.isDemo && isHttpsPageHttpUrl(normalizeRocketDnsUrl(creds.dns));
   const fbCfg = getActiveFirebaseConfig();
 
   const wrap = el("div", { class: "tab-padded" });
@@ -2482,6 +2609,12 @@ function renderAccountTab(vp) {
         el("h2", { style: "margin:10px 0 4px;", text: creds.usuario || "Usuário" }),
         el("p", { style: "margin:0; color:#A0A0B0; font-size:0.88rem;", text: `Validade: ${expText} • Conexões: ${info.activeConnections || 1}/${info.maxConnections || 1}` }),
         el("p", { style: "margin:4px 0 0; color:#64748B; font-size:0.78rem;", text: `DNS isolado: ${creds.dns || "-"} • ID: ${accountKey}` }),
+        usingDnsProxy
+          ? el("p", {
+              style: "margin:6px 0 0; color:#93C5FD; font-size:0.78rem;",
+              text: "Proxy HTTPS ativo para consultas de DNS/API. Streams de vídeo contínuos (.m3u8/.mp4/ao vivo) não passam pelo proxy e exigem DNS HTTPS ou player externo.",
+            })
+          : null,
       ]),
       el("button", {
         type: "button",
@@ -2834,7 +2967,11 @@ async function openDetails(card) {
         state.detailState.selectedSeason = card.seasons[0]?.seasonNumber || 1;
         renderDetailsOverlay();
       }
-    } catch (_) {}
+    } catch (err) {
+      if (err && err.usedProxy && err.message) {
+        showToast(err.message, 5000);
+      }
+    }
   }
   setTimeout(() => focusFirstInActiveLayer(), 40);
 }
@@ -2975,10 +3112,14 @@ function classifyPlaybackError(rawUrl, hlsData, videoError) {
     /^http:\/\//i.test(url);
 
   if (isMixedContent) {
+    const isVideoStream = isContinuousStreamUrl(url);
     return {
-      title: "Bloqueio HTTPS → HTTP (Mixed Content)",
-      message:
-        "Esta página está em HTTPS, mas o stream usa HTTP. O navegador bloqueia o carregamento por segurança. Use um DNS com HTTPS ou proxy seguro.",
+      title: isVideoStream
+        ? "Stream de vídeo contínuo HTTP bloqueado (HTTPS → HTTP)"
+        : "Bloqueio HTTPS → HTTP (Mixed Content)",
+      message: isVideoStream
+        ? "O proxy HTTPS (rocket-dns-proxy) é exclusivo para consultas de DNS/API e não retransmite streams de vídeo contínuos (.m3u8/.mp4/ao vivo). Em páginas HTTPS, o navegador bloqueia URLs HTTP por segurança (Mixed Content). Use um DNS com HTTPS ou abra o stream em um player externo."
+        : "Esta página está em HTTPS, mas a URL usa HTTP. O navegador bloqueia o carregamento por segurança (Mixed Content). Use um DNS com HTTPS ou abra o endereço externamente.",
       isNetworkOrCors: true,
     };
   }
