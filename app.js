@@ -72,19 +72,6 @@ const AVATAR_GALLERY = [
   { id: "avatar_20_space_fox", num: 20, title: "Raposa", c1: "#FF512F", c2: "#DD2476", acc: "#FFF3E0", emoji: "bolt" },
 ];
 
-const FALLBACK_2026_POSTERS = [
-  { title: "Odisseia 2026", year: "2026", color: "#1A73E8" },
-  { title: "Horizonte Azul", year: "2026", color: "#28559A" },
-  { title: "Sinais da Noite", year: "2026", color: "#0F4C81" },
-  { title: "Crônicas de Néon", year: "2026", color: "#1E3A8A" },
-  { title: "Vórtice", year: "2026", color: "#155E75" },
-  { title: "Última Órbita", year: "2026", color: "#1D4ED8" },
-  { title: "Além do Mar", year: "2026", color: "#0369A1" },
-  { title: "Cúpula Zero", year: "2026", color: "#1E40AF" },
-  { title: "Ecos do Amanhã", year: "2026", color: "#2563EB" },
-  { title: "Fogo Frio", year: "2026", color: "#0E7490" },
-];
-
 const TRACKED_LEAGUES = [
   { slug: "bra.1", name: "Brasileirão Série A", weight: 100 },
   { slug: "bra.2", name: "Brasileirão Série B", weight: 95 },
@@ -1186,24 +1173,129 @@ function requestAdultPin(onSuccess) {
 }
 
 // =====================================================================
-// LOGIN & ANIMATED 2026 POSTER MOSAIC
+// LOGO FALLBACK (./logo_rocket_pro.png -> ./assets/logo_rocket_pro.png -> Wordmark)
 // =====================================================================
-function initLoginMosaic() {
+function initLogoFallbacks() {
+  document.querySelectorAll('img[data-logo-fallback="true"]').forEach((img) => {
+    const showWordmark = () => {
+      img.classList.add("hidden");
+      const fallback = img.nextElementSibling;
+      if (fallback && fallback.classList.contains("rocket-wordmark")) {
+        fallback.classList.remove("hidden");
+      }
+    };
+    const handleError = () => {
+      if (img.dataset.triedAssets !== "1") {
+        img.dataset.triedAssets = "1";
+        img.src = "./assets/logo_rocket_pro.png";
+        return;
+      }
+      showWordmark();
+    };
+    img.addEventListener("error", handleError);
+    // Caso a imagem já tenha falhado antes da execução do script
+    if (img.complete && img.naturalWidth === 0) {
+      handleError();
+    }
+  });
+}
+
+// =====================================================================
+// LOGIN & ANIMATED 2026 POSTER MOSAIC (with dark/blue ambient fallback)
+// =====================================================================
+async function fetchLoginPosterUrls() {
+  const seen = new Set();
+  const urls = [];
+
+  const endpoints = [
+    {
+      url: "https://itunes.apple.com/search?term=2026&media=movie&entity=movie&limit=16",
+      extract: (json) =>
+        (Array.isArray(json?.results) ? json.results : [])
+          .map((o) => String(o?.artworkUrl100 || "").replace("100x100bb", "400x600bb")),
+    },
+    {
+      url: "https://itunes.apple.com/search?term=2026&media=tvShow&limit=12",
+      extract: (json) =>
+        (Array.isArray(json?.results) ? json.results : [])
+          .map((o) => String(o?.artworkUrl100 || "").replace("100x100bb", "400x600bb")),
+    },
+  ];
+
+  await Promise.all(
+    endpoints.map(async (ep) => {
+      try {
+        const resp = await fetch(ep.url, { headers: { Accept: "application/json" } });
+        if (!resp.ok) return;
+        const json = await resp.json();
+        for (const raw of ep.extract(json)) {
+          const clean = safeUrl(raw);
+          if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            urls.push(clean);
+          }
+        }
+      } catch (_) {}
+    })
+  );
+
+  if (urls.length < 10) {
+    try {
+      const resp = await fetch("https://api.tvmaze.com/shows?page=1", {
+        headers: { Accept: "application/json" },
+      });
+      if (resp.ok) {
+        const arr = await resp.json();
+        for (const item of (Array.isArray(arr) ? arr : []).slice(0, 40)) {
+          if (urls.length >= 18) break;
+          const clean = safeUrl(item?.image?.medium || "");
+          if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            urls.push(clean);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  return urls;
+}
+
+async function initLoginMosaic() {
   const container = document.getElementById("login-poster-mosaic");
   if (!container) return;
+  // Mantém o fundo escuro/azul limpo caso não haja pôsteres carregados (sem quadrados genéricos)
+  container.classList.remove("is-ready");
   container.replaceChildren();
+
+  const posterUrls = await fetchLoginPosterUrls();
+  if (!posterUrls.length) return;
+
+  let loadedCount = 0;
   for (let r = 0; r < 5; r++) {
     const row = el("div", { class: `mosaic-row ${r % 2 === 1 ? "reverse" : ""}` });
-    const shifted = [...FALLBACK_2026_POSTERS.slice(r * 2), ...FALLBACK_2026_POSTERS.slice(0, r * 2)];
-    const doubled = [...shifted, ...shifted, ...shifted];
-    for (const p of doubled) {
-      const tile = el("div", {
-        class: "mosaic-tile",
-        style: `background: linear-gradient(180deg, ${p.color}88, #1E1E2A, #14141C);`,
-      }, [
-        el("span", { class: "mosaic-tile-year", text: p.year }),
-        el("span", { class: "mosaic-tile-title", text: p.title }),
-      ]);
+    const shift = (r * 3) % posterUrls.length;
+    const shifted = [...posterUrls.slice(shift), ...posterUrls.slice(0, shift)];
+    const repeated = [...shifted, ...shifted, ...shifted].slice(0, Math.max(shifted.length * 2, 24));
+    for (const url of repeated) {
+      const tile = el("div", { class: "mosaic-tile" });
+      const img = el("img", {
+        src: url,
+        alt: "",
+        loading: "lazy",
+        decoding: "async",
+        referrerpolicy: "no-referrer",
+      });
+      img.addEventListener("load", () => {
+        loadedCount += 1;
+        if (loadedCount >= 3) {
+          container.classList.add("is-ready");
+        }
+      });
+      img.addEventListener("error", () => {
+        tile.remove();
+      });
+      tile.appendChild(img);
       row.appendChild(tile);
     }
     container.appendChild(row);
@@ -1464,8 +1556,98 @@ function renderAvatarCatalogGrid() {
 }
 
 // =====================================================================
-// MAIN SHELL (Sidebar, Bottom Nav, Top Bar)
+// MAIN SHELL (Auto-hiding Horizontal Top Navigation Bar + Mobile Bottom Nav)
 // =====================================================================
+let topbarHideTimer = null;
+let isMouseNearTop = false;
+let isPointerInsideTopbar = false;
+
+function isOverlayOpen() {
+  return (
+    !document.getElementById("modal-backdrop").classList.contains("hidden") ||
+    !document.getElementById("overlay-player").classList.contains("hidden") ||
+    !document.getElementById("overlay-details").classList.contains("hidden")
+  );
+}
+
+function isTopbarAutoHideEnabled() {
+  const mode = (document.getElementById("app")?.dataset.screenMode || "auto").toLowerCase();
+  if (mode === "mobile") return false;
+  if (mode === "tv") return true;
+  return window.innerWidth > 720;
+}
+
+function showTopbar(cancelHide = true) {
+  const bar = document.getElementById("main-topbar");
+  if (!bar) return;
+  if (cancelHide && topbarHideTimer) {
+    clearTimeout(topbarHideTimer);
+    topbarHideTimer = null;
+  }
+  bar.classList.add("is-visible");
+}
+
+function hideTopbarImmediate() {
+  const bar = document.getElementById("main-topbar");
+  if (!bar) return;
+  if (topbarHideTimer) {
+    clearTimeout(topbarHideTimer);
+    topbarHideTimer = null;
+  }
+  if (isTopbarAutoHideEnabled()) {
+    bar.classList.remove("is-visible");
+  }
+}
+
+function scheduleHideTopbar(delayMs = 750) {
+  if (!isTopbarAutoHideEnabled()) return;
+  if (topbarHideTimer) clearTimeout(topbarHideTimer);
+  topbarHideTimer = setTimeout(() => {
+    topbarHideTimer = null;
+    const bar = document.getElementById("main-topbar");
+    if (!bar) return;
+    if (isPointerInsideTopbar || isMouseNearTop || bar.contains(document.activeElement)) {
+      return;
+    }
+    bar.classList.remove("is-visible");
+  }, delayMs);
+}
+
+function getTopbarInteractiveItems() {
+  const bar = document.getElementById("main-topbar");
+  if (!bar) return [];
+  return Array.from(bar.querySelectorAll("nav button, .topbar-actions button")).filter((n) => {
+    if (n.disabled) return false;
+    const cs = window.getComputedStyle(n);
+    return cs.display !== "none" && cs.visibility !== "hidden";
+  });
+}
+
+function focusActiveTopbarItem() {
+  showTopbar(true);
+  const nav = document.getElementById("topnav-tabs");
+  const activeTabBtn =
+    nav?.querySelector(`.nav-item[data-tab-id="${state.selectedTab}"]`) ||
+    (state.selectedTab === "SEARCH" ? document.getElementById("btn-top-search") : null) ||
+    (state.selectedTab === "FAVORITES" ? document.getElementById("btn-top-favorites") : null) ||
+    nav?.querySelector(".nav-item") ||
+    getTopbarInteractiveItems()[0];
+  if (activeTabBtn) {
+    setTimeout(() => focusElement(activeTabBtn), 20);
+  }
+}
+
+function focusContentFromTopbar() {
+  const vp = document.getElementById("tab-viewport");
+  const candidates = vp ? getFocusableElements(vp) : [];
+  if (candidates.length) {
+    focusElement(candidates[0]);
+  } else if (vp) {
+    vp.focus();
+  }
+  scheduleHideTopbar(600);
+}
+
 function enterMainShell() {
   applyScreenMode();
   renderNavigationBars();
@@ -1475,6 +1657,13 @@ function enterMainShell() {
   if (profile) topAvatar.replaceChildren(createAvatarSvg(profile.avatarId));
   showScreen("screen-main");
   renderCurrentTab();
+  hideTopbarImmediate();
+  // Foca diretamente o conteúdo (carrossel / primeiro card) mantendo o topo limpo
+  setTimeout(() => {
+    const vp = document.getElementById("tab-viewport");
+    const contentItems = vp ? getFocusableElements(vp) : [];
+    if (contentItems.length) focusElement(contentItems[0]);
+  }, 60);
   if (!state.movies.length && !state.catalogLoading) loadCatalog(state.credentials);
   if (!state.footballMatches.length && !state.footballLoading) fetchFootballSchedule();
 }
@@ -1482,35 +1671,42 @@ function enterMainShell() {
 function applyScreenMode() {
   const root = document.getElementById("app");
   root.dataset.screenMode = state.screenMode.toLowerCase();
+  if (!isTopbarAutoHideEnabled()) showTopbar(true);
 }
 
 function renderNavigationBars() {
-  const sidebar = document.getElementById("sidebar-nav");
+  const topNav = document.getElementById("topnav-tabs");
   const bottom = document.getElementById("mobile-bottom-nav");
-  sidebar.replaceChildren();
-  bottom.replaceChildren();
+  if (topNav) topNav.replaceChildren();
+  if (bottom) bottom.replaceChildren();
 
   for (const tab of NAV_TABS) {
     const isActive = state.selectedTab === tab.id;
-    sidebar.appendChild(
-      el("button", {
-        type: "button",
-        class: `nav-item ${isActive ? "active" : ""}`,
-        "data-focusable": "true",
-        role: "tab",
-        "aria-selected": isActive ? "true" : "false",
-        onClick: () => selectTab(tab.id),
-      }, [svgIcon(tab.icon, 22), el("span", { class: "nav-item-label", text: tab.label })])
-    );
+    if (topNav) {
+      topNav.appendChild(
+        el("button", {
+          type: "button",
+          class: `nav-item ${isActive ? "active" : ""}`,
+          "data-focusable": "true",
+          "data-tab-id": tab.id,
+          role: "tab",
+          "aria-selected": isActive ? "true" : "false",
+          onClick: () => selectTab(tab.id, true),
+        }, [svgIcon(tab.icon, 19), el("span", { class: "nav-item-label", text: tab.label })])
+      );
+    }
 
-    bottom.appendChild(
-      el("button", {
-        type: "button",
-        class: `mobile-nav-btn ${isActive ? "active" : ""}`,
-        "data-focusable": "true",
-        onClick: () => selectTab(tab.id),
-      }, [svgIcon(tab.icon, 20), el("span", { text: tab.label })])
-    );
+    if (bottom) {
+      bottom.appendChild(
+        el("button", {
+          type: "button",
+          class: `mobile-nav-btn ${isActive ? "active" : ""}`,
+          "data-focusable": "true",
+          "data-tab-id": tab.id,
+          onClick: () => selectTab(tab.id, false),
+        }, [svgIcon(tab.icon, 20), el("span", { text: tab.label })])
+      );
+    }
   }
 }
 
@@ -1523,7 +1719,7 @@ function updateTopFavoritesIcon() {
   icon.setAttribute("stroke", hasFav || state.selectedTab === "FAVORITES" ? "#FBBF24" : "currentColor");
 }
 
-function selectTab(tabId) {
+function selectTab(tabId, fromTopbar = false) {
   if (state.selectedTab !== tabId && state.hlsPreview) {
     destroyHls(state.hlsPreview);
     state.hlsPreview = null;
@@ -1535,6 +1731,14 @@ function selectTab(tabId) {
   document.getElementById("btn-top-search").classList.toggle("active", tabId === "SEARCH");
   renderCurrentTab();
   window.scrollTo({ top: 0, behavior: "instant" });
+
+  if (fromTopbar && isTopbarAutoHideEnabled()) {
+    const newTabBtn = document.querySelector(`#topnav-tabs .nav-item[data-tab-id="${tabId}"]`);
+    if (newTabBtn) {
+      focusElement(newTabBtn);
+      showTopbar(true);
+    }
+  }
 }
 
 function renderCurrentTab() {
@@ -3097,10 +3301,47 @@ function focusFirstInActiveLayer() {
 
 function moveSpatialFocus(direction) {
   const root = getActiveLayerRoot();
-  const candidates = getFocusableElements(root);
-  if (!candidates.length) return;
+  const inMainScreen = root.id === "screen-main";
+  const topbar = document.getElementById("main-topbar");
   const current = document.activeElement;
-  if (!current || !root.contains(current) || !candidates.includes(current)) {
+
+  // Navegação horizontal dedicada dentro da barra superior (auto-ocultável)
+  if (inMainScreen && topbar && topbar.contains(current) && isTopbarAutoHideEnabled()) {
+    const topItems = getTopbarInteractiveItems();
+    const idx = topItems.indexOf(current);
+    if (direction === "ArrowRight" && idx >= 0) {
+      focusElement(topItems[(idx + 1) % topItems.length]);
+      showTopbar(true);
+      return;
+    }
+    if (direction === "ArrowLeft" && idx >= 0) {
+      focusElement(topItems[(idx - 1 + topItems.length) % topItems.length]);
+      showTopbar(true);
+      return;
+    }
+    if (direction === "ArrowDown") {
+      focusContentFromTopbar();
+      return;
+    }
+    if (direction === "ArrowUp") {
+      showTopbar(true);
+      return;
+    }
+  }
+
+  // Em desktop/TV no #screen-main, navega dentro de #tab-viewport; ao apertar ArrowUp na primeira fileira/carrossel, revela o cabeçalho superior
+  const searchScope =
+    inMainScreen && isTopbarAutoHideEnabled() && document.getElementById("tab-viewport")
+      ? document.getElementById("tab-viewport")
+      : root;
+  const candidates = getFocusableElements(searchScope);
+  if (!candidates.length) {
+    if (inMainScreen && direction === "ArrowUp" && isTopbarAutoHideEnabled()) {
+      focusActiveTopbarItem();
+    }
+    return;
+  }
+  if (!current || !searchScope.contains(current) || !candidates.includes(current)) {
     focusElement(candidates[0]);
     return;
   }
@@ -3134,7 +3375,15 @@ function moveSpatialFocus(direction) {
     if (score < bestScore) { bestScore = score; best = elNode; }
   }
 
-  if (best) focusElement(best);
+  if (best) {
+    focusElement(best);
+    return;
+  }
+
+  // Sem elementos acima no conteúdo (ex.: carrossel ou primeira fileira) -> revela barra superior e foca aba ativa
+  if (inMainScreen && direction === "ArrowUp" && isTopbarAutoHideEnabled()) {
+    focusActiveTopbarItem();
+  }
 }
 
 function handleGlobalBack() {
@@ -3145,6 +3394,16 @@ function handleGlobalBack() {
   if (!document.getElementById("screen-profiles").classList.contains("hidden") && state.isManagingProfiles) {
     state.isManagingProfiles = false; renderProfilesScreen(); return;
   }
+  const topbar = document.getElementById("main-topbar");
+  if (
+    !document.getElementById("screen-main").classList.contains("hidden") &&
+    topbar &&
+    topbar.contains(document.activeElement) &&
+    isTopbarAutoHideEnabled()
+  ) {
+    focusContentFromTopbar();
+    return;
+  }
   if (!document.getElementById("screen-main").classList.contains("hidden") && state.selectedTab !== "HOME") {
     selectTab("HOME");
   }
@@ -3154,6 +3413,10 @@ document.addEventListener("focusin", (e) => {
   document.querySelectorAll(".tv-focused").forEach((n) => n.classList.remove("tv-focused"));
   if (e.target && e.target.matches('[data-focusable="true"], button, input')) {
     e.target.classList.add("tv-focused");
+  }
+  const topbar = document.getElementById("main-topbar");
+  if (topbar && topbar.contains(e.target)) {
+    showTopbar(true);
   }
 });
 
@@ -3255,8 +3518,56 @@ function wireEvents() {
     routeAfterAuth();
   });
 
-  document.getElementById("btn-top-search").addEventListener("click", () => selectTab("SEARCH"));
-  document.getElementById("btn-top-favorites").addEventListener("click", () => selectTab("FAVORITES"));
+  document.getElementById("btn-top-search").addEventListener("click", () => selectTab("SEARCH", true));
+  document.getElementById("btn-top-favorites").addEventListener("click", () => selectTab("FAVORITES", true));
+
+  // Mouse & focus listeners para auto-hide da barra superior
+  const hoverZone = document.getElementById("topbar-hover-zone");
+  const topbar = document.getElementById("main-topbar");
+  if (hoverZone) {
+    hoverZone.addEventListener("mouseenter", () => {
+      isMouseNearTop = true;
+      if (!isOverlayOpen()) showTopbar(true);
+    });
+    hoverZone.addEventListener("mouseleave", () => {
+      isMouseNearTop = false;
+      scheduleHideTopbar(700);
+    });
+  }
+  if (topbar) {
+    topbar.addEventListener("mouseenter", () => {
+      isPointerInsideTopbar = true;
+      showTopbar(true);
+    });
+    topbar.addEventListener("mouseleave", () => {
+      isPointerInsideTopbar = false;
+      scheduleHideTopbar(650);
+    });
+    topbar.addEventListener("focusout", () => {
+      setTimeout(() => {
+        if (!topbar.contains(document.activeElement)) {
+          scheduleHideTopbar(550);
+        }
+      }, 0);
+    });
+  }
+  document.addEventListener("mousemove", (e) => {
+    if (document.getElementById("screen-main").classList.contains("hidden") || isOverlayOpen()) return;
+    if (!isTopbarAutoHideEnabled()) return;
+    if (e.clientY <= 40) {
+      isMouseNearTop = true;
+      showTopbar(true);
+    } else if (e.clientY > 100 && isMouseNearTop) {
+      isMouseNearTop = false;
+      scheduleHideTopbar(650);
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (!isTopbarAutoHideEnabled()) showTopbar(true);
+    else if (topbar && !topbar.contains(document.activeElement) && !isPointerInsideTopbar && !isMouseNearTop) {
+      hideTopbarImmediate();
+    }
+  });
   document.getElementById("btn-top-profile").addEventListener("click", () => {
     const profile = getActiveProfile();
     if (!profile) return;
@@ -3311,6 +3622,7 @@ function wireEvents() {
 }
 
 function bootstrap() {
+  initLogoFallbacks();
   loadPersistedState();
   initLoginMosaic();
   wireEvents();
