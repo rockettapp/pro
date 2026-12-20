@@ -1,0 +1,13 @@
+{
+  "headline": "Início",
+  "template": {
+    "type": "separate",
+    "layout": "0,0,2,6"
+  },
+  "items": [
+    {
+      "title": "Rocket Pro",
+      "description": "Catálogo inicial configurado no Media Station X."
+    }
+  ]
+}
