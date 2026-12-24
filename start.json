@@ -1,5 +1,6 @@
 {
-  "name": "Rocket Pro",
+  "name": "RockettApp Pro",
   "version": "1.0.0",
-  "parameter": "menu:https://rockettapp.github.io/pro/data/menu.json"
+  "icon": "https://rockettapp.github.io/pro/logo_rocket_pro.png",
+  "menu": "https://rockettapp.github.io/pro/data/menu.json"
 }
